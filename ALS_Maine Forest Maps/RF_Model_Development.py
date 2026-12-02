@@ -9,6 +9,7 @@ from sklearn.ensemble import GradientBoostingRegressor
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.linear_model import LinearRegression
 from sklearn.model_selection import GroupKFold
+from sklearn.model_selection import LeaveOneGroupOut
 from sklearn.neighbors import KNeighborsRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -18,9 +19,10 @@ from sklearn.svm import SVR
 # Parameters.
 # ----------------------------------------------------------
 
-Data_dir = r"C:\Users\xinyuan.wei\Desktop\LiDAR-5.Maine Biomass\1.Data\1.DigiSylva Data"
-Out_dir = r"C:\Users\xinyuan.wei\Desktop\LiDAR-5.Maine Biomass\1.Data\2.Model and Programs\RF_Models"
-Stats_dir = r"C:\Users\xinyuan.wei\Desktop\LiDAR-5.Maine Biomass\1.Data\2.Model and Programs\Stats"
+Root = r"C:\Users\xinyuan.wei\Desktop\0.LiDAR-5.Maine Forest Maps"
+Data_dir = os.path.join(Root, "1.Data", "1.DigiSylva Data")
+Out_dir = os.path.join(Root, "1.Data", "2.Model and Programs", "RF_Models")
+Stats_dir = os.path.join(Root, "1.Data", "2.Model and Programs", "Stats")
 Out_file = "Model Comparison.xlsx"
 
 # 3DEP campaigns near the field years, so the response is measured rather than back-cast.
@@ -36,9 +38,14 @@ Predictors = list(Predictor_columns)
 # The single height metric the allometric form is built on.
 Height_metric = "p50"
 
+# Carbon fraction of aboveground biomass. The DigiSylva AGB columns hold carbon in kg C m-2, so they
+# are converted to biomass before anything else, and every step below works in Mg ha-1.
+Carbon_fraction = 0.5
+
 # Models to build, with the response column, the factor that reaches the reported unit, and that unit.
-# The field carbon is stored as kg m-2, so a factor of 10 gives Mg C ha-1. Volume is already m3 ha-1.
-Models = [("ME_RF_AGB", "Carbon", "AGB_%s_mean", 10.0, "Mg C ha-1"),
+# A factor of 10 turns kg C m-2 into Mg C ha-1, and the carbon fraction turns that into AGB in Mg ha-1.
+# Volume is already m3 ha-1.
+Models = [("ME_RF_AGB", "AGB", "AGB_%s_mean", 10.0 / Carbon_fraction, "Mg ha-1"),
           ("ME_RF_Vol", "Volume", "Volume_%s_W", 1.0, "m3 ha-1")]
 
 # Candidates compared on the same folds. The kind says whether the response is fitted on the
@@ -57,7 +64,7 @@ Chosen = "Random forest"
 # Conifer species in the field data. Everything else is counted as hardwood.
 Conifers = ["ABBA", "PIAB", "PIBA", "PIRE", "PIRU", "PIST", "THOC", "TSCA"]
 
-# Share of plot carbon held by conifers, used to sort each plot into a forest type.
+# Share of plot AGB held by conifers, used to sort each plot into a forest type.
 Softwood_share = 0.75
 Hardwood_share = 0.25
 
@@ -65,7 +72,7 @@ Hardwood_share = 0.25
 Western_sites = ["WM"]
 Central_sites = ["DD", "HL", "PN"]
 
-# Folds for the plot level cross validation.
+# Folds for the plot level cross validation. A second cross validation leaves out one site at a time.
 Folds = 5
 
 # A log scale needs a positive number, so metrics and responses are floored here.
@@ -95,6 +102,7 @@ tree = pd.read_csv(os.path.join(Data_dir, "DigiSylva_Tree_Data.csv"))
 live = tree[tree["Snag"].isna() & tree["Biomass_mean"].notna()]
 # The tree table names a tree, so the plot it stands on is the name with the tree number taken off.
 stand = live["Plot"].str.rsplit("_", n=1).str[0]
+# The tree values are carbon, and a single carbon fraction leaves the conifer share of AGB the same.
 conifer = live["Species"].isin(Conifers) * live["Biomass_mean"]
 share = conifer.groupby(stand).sum() / live["Biomass_mean"].groupby(stand).sum()
 kind = pd.cut(share, [-0.01, Hardwood_share, Softwood_share, 1.01],
@@ -141,14 +149,15 @@ def make_model(label):
                                      random_state=Seed, n_jobs=-1)
     return LinearRegression()
 
-# Cross validated predictions folded by plot, so no plot sits in both halves of a fold.
+# Cross validated predictions folded by plot, so no plot sits in both halves of a fold, or by site,
+# so each site is predicted by a model calibrated on the other sites.
 # A log fit is trained on the stocked plots only and carried back with the smearing factor,
 # because the mean of a log fit is not the log of the mean.
-def run_cv(label, kind, columns, target):
+def run_cv(label, kind, columns, target, by="Plot"):
     x = np.maximum(data[columns].values, Min_positive)
     y = data[target].values
-    g = data["Plot"].values
-    splitter = GroupKFold(n_splits=Folds)
+    g = data[by].values
+    splitter = GroupKFold(n_splits=Folds) if by == "Plot" else LeaveOneGroupOut()
     pred = np.zeros(len(y))
     for train_i, test_i in splitter.split(x, y, g):
         model = make_model(label)
@@ -176,13 +185,18 @@ for name, target, _, _, unit in Models:
         pred = run_cv(label, kind, columns, target)
         run = {"response": target, "unit": unit, "model": label, "predictors": len(columns)}
         run.update(score(data[target].values, pred))
+        # The same candidate with one site left out at a time.
+        site = score(data[target].values, run_cv(label, kind, columns, target, by="Site"))
+        run.update({"R2 leaving one site out": site["R2"], "rRMSE % leaving one site out": site["rRMSE %"],
+                    "bias leaving one site out": site["bias"]})
         rows.append(run)
         held[(target, label)] = pred
-        print("%-10s %-28s R2 %.3f  rRMSE %5.1f%%  bias %6.2f" %
-              (target, label, run["R2"], run["rRMSE %"], run["bias"]), flush=True)
+        print("%-10s %-28s R2 %.3f  rRMSE %5.1f%%  bias %6.2f  leaving one site out R2 %.3f" %
+              (target, label, run["R2"], run["rRMSE %"], run["bias"], run["R2 leaving one site out"]), flush=True)
 
 compare = pd.DataFrame(rows)
-show = ["response", "model", "predictors", "n", "R2", "RMSE", "rRMSE %", "MAE", "bias"]
+show = ["response", "unit", "model", "predictors", "n", "R2", "RMSE", "rRMSE %", "MAE", "bias",
+        "R2 leaving one site out", "rRMSE % leaving one site out", "bias leaving one site out"]
 print("\ncandidate models, cross validated by plot, in the reported unit of each response:")
 print(compare[show].round(3).to_string(index=False))
 
@@ -204,16 +218,16 @@ for name, target, _, _, unit in Models:
                 groups.append(run)
 by_group = pd.DataFrame(groups)
 for field in ("Forest type", "Site"):
-    print("\nrelative error by %s, carbon, %% of the field mean:" % field.lower())
-    part = by_group[(by_group.split == field) & (by_group.response == "Carbon")]
+    print("\nrelative error by %s, AGB, %% of the field mean:" % field.lower())
+    part = by_group[(by_group.split == field) & (by_group.response == "AGB")]
     print(part.pivot_table(index="model", columns="group", values="rRMSE %").round(1).to_string())
 
 # The chosen model has to work everywhere, not only on average, so it is judged on its worst group.
-carbon = by_group[by_group.response == "Carbon"].groupby("model")
-steady = pd.DataFrame({"worst group rRMSE %": carbon["rRMSE %"].max(),
-                       "spread of bias": carbon["bias"].max() - carbon["bias"].min()})
+agb = by_group[by_group.response == "AGB"].groupby("model")
+steady = pd.DataFrame({"worst group rRMSE %": agb["rRMSE %"].max(),
+                       "spread of bias": agb["bias"].max() - agb["bias"].min()})
 steady = steady.sort_values("worst group rRMSE %")
-print("\nhow far each candidate slips on its weakest group, carbon:")
+print("\nhow far each candidate slips on its weakest group, AGB:")
 print(steady.round(2).to_string())
 print("\ncarried through to the maps: %s" % Chosen)
 
@@ -253,12 +267,12 @@ for label, take in parts:
         run["%s pooled rRMSE %%" % target] = score(y, held[(target, Chosen)][take.values])["rRMSE %"]
     fitted.append(run)
     print("%-14s %4d plots  AGB R2 %.3f  volume R2 %.3f" %
-          (label, run["plots"], run["Carbon R2"], run["Volume R2"]), flush=True)
+          (label, run["plots"], run["AGB R2"], run["Volume R2"]), flush=True)
 
 stratified = pd.DataFrame(fitted)
-show_parts = ["part", "plots", "Carbon R2", "Carbon rRMSE %", "Carbon bias",
+show_parts = ["part", "plots", "AGB R2", "AGB rRMSE %", "AGB bias",
               "Volume R2", "Volume rRMSE %", "Volume bias",
-              "Carbon pooled rRMSE %", "Volume pooled rRMSE %"]
+              "AGB pooled rRMSE %", "Volume pooled rRMSE %"]
 print("\nthe chosen model fitted on parts of the plot set, cross validated by plot:")
 print(stratified[show_parts].round(3).to_string(index=False))
 
@@ -279,6 +293,9 @@ for name, target, _, _, unit in Models:
               "campaigns": Campaigns,
               "plot_area_m2": 250.0,
               "sklearn": sklearn.__version__}
+    # The AGB model carries the carbon fraction its field values were converted with.
+    if target == "AGB":
+        bundle["carbon_fraction"] = Carbon_fraction
     joblib.dump(bundle, os.path.join(Out_dir, name + ".joblib"))
     print("\n%s importance" % name)
     print(pd.Series(forest.feature_importances_, index=Predictors).sort_values(ascending=False).round(3).to_string())
