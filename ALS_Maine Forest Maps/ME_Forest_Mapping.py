@@ -27,11 +27,11 @@ from rasterio.windows import Window
 data_prepare = False      # True or False
 reconstruction = False
 delineation = False
-validation = False
+validation = True
 figure = True
 
 # Folders.
-Root = r"C:\Users\xinyuan.wei\Desktop\LiDAR-5.Maine Biomass"
+Root = r"C:\Users\xinyuan.wei\Desktop\0.LiDAR-5.Maine Forest Maps"
 Work_dir = os.path.join(Root, "1.Data", "2.Model and Programs")
 
 Lcms_dir = os.path.join(Work_dir, "LCMS")
@@ -100,29 +100,29 @@ Skip_class = 15
 # Classes with trees.
 Forest_classes = [1, 2, 3, 4, 5]
 
-# A cell the forest survey never calls forest is still kept.
-Min_carbon = 10.0
+# A cell the forest survey never calls forest is still kept when its AGB reaches this, in Mg per ha.
+Min_agb = 20.0
 
 Acre_to_ha = 0.404686
 
 # Smallest standing biomass worth following, in Mg per ha.
-Min_start = 20.0
+Min_start = 40.0
 
 # Bin width and range for biomass change, in Mg per ha.
-Bin_width = 5.0
-Bin_limit = 150.0
+Bin_width = 10.0
+Bin_limit = 300.0
 
 # Loss sizes reported separately, in Mg per ha.
-Loss_steps = [10.0, 20.0, 40.0]
+Loss_steps = [20.0, 40.0, 80.0]
 
 # Standing biomass classes used for the growth table, in Mg per ha.
-Stock_edges = [20, 40, 60, 80, 100, 130, 1000]
+Stock_edges = [40, 80, 120, 160, 200, 260, 2000]
 
 # Loss that counts as a cut the survey missed, in Mg per ha.
-Quiet_loss = 10.0
+Quiet_loss = 20.0
 
 # Yearly net change as a fraction of standing biomass, by biomass class in Mg per ha.
-Growth_edges = [0, 20, 40, 60, 80, 100, 130, 10000]
+Growth_edges = [0, 40, 80, 120, 160, 200, 260, 20000]
 Growth_rates = [0.029, 0.029, 0.015, 0.012, 0.009, 0.005, 0.004]
 
 # Share of standing stock taken out by one flagged year, by change class.
@@ -133,14 +133,15 @@ Slow_classes = [10, 11, 12]
 Slow_fraction = 0.09
 Slow_delay = 3
 
-# Cells below this are treated as open ground, in Mg per ha.
-Min_stock = 1.0
+# Cells below these are treated as open ground, in Mg per ha of AGB and m3 per ha of volume.
+Min_stock = 2.0
+Min_volume = 1.0
 
 # Cap on the reconstructed past, in Mg per ha.
-Max_stock = 250.0
+Max_stock = 500.0
 
-# Volume to biomass ratio, used only for that cap.
-Volume_ratio = 3.4
+# Volume to biomass ratio, in m3 per Mg, used only for that cap.
+Volume_ratio = 1.7
 
 # The survey estimate comes from EVALIDator, the estimator the Forest Service publishes.
 Evalidator_url = "https://apps.fs.usda.gov/fiadb-api/fullreport"
@@ -148,26 +149,26 @@ Evalidator_url = "https://apps.fs.usda.gov/fiadb-api/fullreport"
 # Evaluation group, the state code followed by the year its five annual panels end on.
 Eval_group = "23%d"
 
-# Estimate attributes, forest area, aboveground carbon, and total stem wood and bark volume.
-# Carbon and volume both start at one inch, so the same trees stand behind the two numbers.
+# Estimate attributes, forest area, aboveground dry biomass, and total stem wood and bark volume.
+# Biomass and volume both start at one inch, so the same trees stand behind the two numbers.
 Area_attribute = 2
-Carbon_attribute = 53000
+Biomass_attribute = 10
 Volume_attribute = 11069
 
 # Row grouping for the county estimates, and no grouping for a state total.
 County_rows = "County code and name"
 State_rows = "None"
 
-# EVALIDator publishes acres, short tons and cubic feet.
+# EVALIDator publishes acres, dry short tons and cubic feet.
 Ston_to_Mg = 0.90718474
 Cf_to_m3 = 0.028316846592
 
 # The year the county totals are compared on.
-County_year = 2023
+County_year = 2024
 
 # Map products, with folder, file pattern, figure name, colour bar label, range and tick step.
 Products = [("AGB", Agb_dir, "%s_AGB_Maine.tif", "Figure 3_AGB_maps.png",
-             "Aboveground biomass (Mg C ha$^{-1}$)", (0, 150), 30),
+             "Aboveground biomass (Mg ha$^{-1}$)", (0, 300), 60),
             ("Volume", Volume_dir, "%s_Vol_Maine.tif", "Figure 4_Volume_maps.png",
              "Volume (m$^{3}$ ha$^{-1}$)", (0, 600), 200)]
 
@@ -618,11 +619,11 @@ if reconstruction:
             weight_f = np.where(np.isfinite(forward_agb[i]), 1.0 / (gap_forward[i] + 1.0), 0.0)
             weight_b = np.where(np.isfinite(back_agb[i]), 1.0 / (gap_back[i] + 1.0), 0.0)
             total = weight_f + weight_b
-            for ahead, behind, store in ((forward_agb[i], back_agb[i], agb_out[year]),
-                                         (forward_vol[i], back_vol[i], vol_out[year])):
+            for ahead, behind, store, floor in ((forward_agb[i], back_agb[i], agb_out[year], Min_stock),
+                                                (forward_vol[i], back_vol[i], vol_out[year], Min_volume)):
                 mixed = np.nan_to_num(ahead) * weight_f + np.nan_to_num(behind) * weight_b
                 values = np.where(total > 0, mixed / np.maximum(total, 1e-9), np.nan)
-                values = np.where(values < Min_stock, 0.0, values)
+                values = np.where(values < floor, 0.0, values)
                 out = np.where(np.isfinite(values), np.rint(values * Scale), Annual_nodata)
                 store.write(np.clip(out, Annual_nodata, 32767).astype(np.int16).reshape(take, width), 1, window=window)
             if i == 0:
@@ -646,18 +647,18 @@ if delineation:
 
     # Open every map once.
     cover_in = {}
-    carbon_in = {}
+    biomass_in = {}
     volume_in = {}
     for year in Years:
         cover_path = os.path.join(Cover_dir, "%d_Cover_Maine.tif" % year)
-        carbon_path = os.path.join(Agb_dir, "%d_AGB_Maine.tif" % year)
+        biomass_path = os.path.join(Agb_dir, "%d_AGB_Maine.tif" % year)
         volume_path = os.path.join(Volume_dir, "%d_Vol_Maine.tif" % year)
-        if not all(os.path.exists(p) for p in (cover_path, carbon_path, volume_path)):
-            raise SystemExit("%d is missing a cover, carbon or volume map" % year)
+        if not all(os.path.exists(p) for p in (cover_path, biomass_path, volume_path)):
+            raise SystemExit("%d is missing a cover, AGB or volume map" % year)
         cover_in[year] = rasterio.open(cover_path)
-        carbon_in[year] = rasterio.open(carbon_path)
+        biomass_in[year] = rasterio.open(biomass_path)
         volume_in[year] = rasterio.open(volume_path)
-    sample = carbon_in[Years[0]]
+    sample = biomass_in[Years[0]]
     height, width = sample.height, sample.width
     profile = {"driver": "GTiff", "height": height, "width": width, "count": 1, "dtype": "uint8",
                "crs": Maine_crs, "nodata": 0, "transform": sample.transform,
@@ -690,35 +691,35 @@ if delineation:
                 last_code = np.where(good, code, last_code)
 
             # The maps are held, because the yearly totals are taken from them after the decision.
-            carbon = np.empty((len(Years), take, width), np.int16)
+            biomass = np.empty((len(Years), take, width), np.int16)
             volume = np.empty((len(Years), take, width), np.int16)
             for i, year in enumerate(Years):
-                carbon[i] = carbon_in[year].read(1, window=window)
+                biomass[i] = biomass_in[year].read(1, window=window)
                 volume[i] = volume_in[year].read(1, window=window)
-            mapped = (carbon != Annual_nodata).any(axis=0)
+            mapped = (biomass != Annual_nodata).any(axis=0)
             # Gaps hold the lowest possible number, so the highest year is always a real one.
-            top_carbon = carbon.max(axis=0) / Scale
+            top_agb = biomass.max(axis=0) / Scale
 
             # Drop a cell only when it was never forest and the maps found nothing there.
-            drop = ~ever_forest & seen_cover & (top_carbon < Min_carbon)
+            drop = ~ever_forest & seen_cover & (top_agb < Min_agb)
             keep = mapped & ~drop
             mask_out.write(keep.astype(np.uint8), 1, window=window)
             all_cells += int(mapped.sum())
             kept_cells += int(keep.sum())
             dropped_class += np.bincount(last_code[mapped & drop], minlength=256)
             for i, year in enumerate(Years):
-                good = carbon[i] != Annual_nodata
+                good = biomass[i] != Annual_nodata
                 run = totals[year]
                 run += [int((good & keep).sum()),
-                        float(carbon[i][good & keep].sum()) / Scale,
+                        float(biomass[i][good & keep].sum()) / Scale,
                         float(volume[i][good & keep].sum()) / Scale,
-                        float(carbon[i][good].sum()) / Scale]
+                        float(biomass[i][good].sum()) / Scale]
             if (row // Mask_strip) % 100 == 0:
                 done = (row + take) / height
                 used = time.time() - started
                 print("  %.0f%% of the state, used %dm, left about %dm" %
                       (100 * done, used // 60, (used / max(done, 1e-6) - used) // 60), flush=True)
-    for store in list(cover_in.values()) + list(carbon_in.values()) + list(volume_in.values()):
+    for store in list(cover_in.values()) + list(biomass_in.values()) + list(volume_in.values()):
         store.close()
 
     # What the mask changed.
@@ -735,15 +736,15 @@ if delineation:
                  100.0 * dropped_class[code] / max(removed, 1), dropped_class[code] * Cell_ha / 1e3))
     series = []
     for year in Years:
-        n, carbon_sum, volume_sum, carbon_all = totals[year]
+        n, agb_sum, volume_sum, agb_all = totals[year]
         series.append({"year": year, "forest cells": int(n), "forest Mha": n * Cell_ha / 1e6,
-                       "carbon mean": carbon_sum / max(n, 1),
-                       "carbon total Mg": carbon_sum * Cell_ha,
+                       "AGB mean": agb_sum / max(n, 1),
+                       "AGB total Mg": agb_sum * Cell_ha,
                        "volume mean": volume_sum / max(n, 1),
                        "volume total m3": volume_sum * Cell_ha,
-                       "carbon total before mask Mg": carbon_all * Cell_ha})
+                       "AGB total before mask Mg": agb_all * Cell_ha})
     yearly = pd.DataFrame(series)
-    yearly["share of carbon kept"] = yearly["carbon total Mg"] / yearly["carbon total before mask Mg"]
+    yearly["share of AGB kept"] = yearly["AGB total Mg"] / yearly["AGB total before mask Mg"]
     print("\nstatewide series on forest land:")
     print(yearly.round(2).to_string(index=False))
     out_path = os.path.join(Stats_dir, Mask_table)
@@ -777,19 +778,19 @@ if validation:
     survey = []
     for year in Years:
         area = evalidator(year, Area_attribute, State_rows)
-        carbon = evalidator(year, Carbon_attribute, State_rows)
+        biomass = evalidator(year, Biomass_attribute, State_rows)
         volume = evalidator(year, Volume_attribute, State_rows)
-        if not (area and carbon and volume):
+        if not (area and biomass and volume):
             print("%d has no published evaluation, left out" % year)
             continue
         hectares = area[0]["ESTIMATE"] * Acre_to_ha
-        stock = carbon[0]["ESTIMATE"] * Ston_to_Mg
+        stock = biomass[0]["ESTIMATE"] * Ston_to_Mg
         wood = volume[0]["ESTIMATE"] * Cf_to_m3
         survey.append({"year": year, "plots": area[0]["PLOT_COUNT"],
                        "FIA forest Mha": hectares / 1e6, "FIA AGB Mg": stock,
                        "FIA AGB per ha": stock / hectares, "FIA volume m3": wood,
                        "FIA volume per ha": wood / hectares,
-                       "SE% area": area[0]["SE_PERCENT"], "SE% AGB": carbon[0]["SE_PERCENT"],
+                       "SE% area": area[0]["SE_PERCENT"], "SE% AGB": biomass[0]["SE_PERCENT"],
                        "SE% volume": volume[0]["SE_PERCENT"]})
     survey = pd.DataFrame(survey)
     print("\nthe survey estimate for Maine, from EVALIDator:")
@@ -824,7 +825,7 @@ if validation:
                      "map AGB Mg": agb_run * Cell_ha, "map AGB per ha": agb_run / max(cells, 1),
                      "map volume m3": vol_run * Cell_ha,
                      "map volume per ha": vol_run / max(cells, 1)})
-        print("%d read, %.2f Mha, %.1f million Mg C, %.2f billion m3"
+        print("%d read, %.2f Mha, %.1f million Mg, %.2f billion m3"
               % (year, cells * Cell_ha / 1e6, agb_run * Cell_ha / 1e6, vol_run * Cell_ha / 1e9),
               flush=True)
     maps = pd.DataFrame(maps)
@@ -905,13 +906,13 @@ if validation:
 
     # The survey totals of the same year, by county. The label carries the name last.
     rows = {}
-    for attribute, column, factor in [(Carbon_attribute, "FIA AGB Mg", Ston_to_Mg),
+    for attribute, column, factor in [(Biomass_attribute, "FIA AGB Mg", Ston_to_Mg),
                                       (Volume_attribute, "FIA volume m3", Cf_to_m3),
                                       (Area_attribute, "FIA forest Mha", Acre_to_ha / 1e6)]:
         for entry in evalidator(County_year, attribute, County_rows):
             name = entry["GRP1"].split(" ME ")[-1].strip()
             rows.setdefault(name, {"county": name})[column] = entry["ESTIMATE"] * factor
-            if attribute == Carbon_attribute:
+            if attribute == Biomass_attribute:
                 rows[name]["plots"] = entry["PLOT_COUNT"]
                 rows[name]["SE% AGB"] = entry["SE_PERCENT"]
     by_county = pd.DataFrame(list(rows.values()))
@@ -1194,8 +1195,8 @@ if figure:
     fig, axes = plt.subplots(2, 2, figsize=(9.0, 8.2))
 
     # Map column, survey column, axis label, and the range and tick step of the axis.
-    yearly = [("map AGB per ha", "FIA AGB per ha", "Aboveground biomass (Mg C ha$^{-1}$)",
-               20, 60, 10),
+    yearly = [("map AGB per ha", "FIA AGB per ha", "Aboveground biomass (Mg ha$^{-1}$)",
+               40, 120, 20),
               ("map volume per ha", "FIA volume per ha", "Stem volume (m$^{3}$ ha$^{-1}$)",
                150, 200, 10)]
     for ax, panel_label, (map_col, fia_col, label, low, high, step) in zip(
@@ -1218,7 +1219,7 @@ if figure:
     axes[0][1].legend(frameon=False, loc="upper left")
 
     # The county totals of one year, on axes that share a range so the line runs at 45 degrees.
-    totals = [("map AGB Mg", "FIA AGB Mg", 1e6, "Aboveground biomass (million Mg C)", 0, 100, 20),
+    totals = [("map AGB Mg", "FIA AGB Mg", 1e6, "Aboveground biomass (million Mg)", 0, 200, 40),
               ("map volume m3", "FIA volume m3", 1e6, "Stem volume (million m$^{3}$)", 0, 400, 100)]
     for ax, panel_label, (map_col, fia_col, scale, label, low, high, step) in zip(
             axes[1], Panel_labels[2:], totals):
